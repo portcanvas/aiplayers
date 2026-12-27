@@ -1,0 +1,18 @@
+AI PLAYERS - Fabric, Minecraft 26.4.x (non ancora compilata ne' provata)
+
+COMPILARE (serve Java 25)
+1. Estrai lo zip.
+2. Apri un terminale nella cartella.
+3. Windows: gradlew.bat build     Mac/Linux: ./gradlew build
+4. La mod e' in build/libs/aiplayers-1.0.0.jar
+
+INSTALLARE
+Installa Fabric Loader per 26.4.1, poi metti in .minecraft/mods
+il jar della mod e Fabric API.
+
+COMANDI
+/ai claude | chatgpt | gemini | copilot | grok | perplexity | deepseek
+/ai rimuovi
+Tasto destro su un player: apre il sito ufficiale nel tuo browser.
+
+Se la compilazione da' errori, copia tutto il testo dell'errore e mandalo a Claude.
