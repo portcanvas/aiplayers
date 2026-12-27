@@ -14,9 +14,10 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+import net.dimaskama.mcef.api.MCEFApi;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.network.chat.Component;
-import com.mojang.blaze3d.Blaze3D;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -69,7 +70,8 @@ public class AiPlayersClient implements ClientModInitializer {
 			for (var entry : spawned.entrySet()) {
 				if (entry.getValue() == entity) {
 					if (hand == InteractionHand.MAIN_HAND) {
-						Blaze3D.openUri(java.net.URI.create(AIS.get(entry.getKey()).url()));
+						Ai ai = AIS.get(entry.getKey());
+						Minecraft.getInstance().gui.setScreen(new AiScreen(entry.getKey(), ai.name(), ai.url()));
 					}
 					return InteractionResult.FAIL;
 				}
@@ -93,7 +95,8 @@ public class AiPlayersClient implements ClientModInitializer {
 		if (old != null) level.removeEntity(old.getId(), Entity.RemovalReason.DISCARDED);
 
 		UUID uuid = UUID.nameUUIDFromBytes(("aiplayers:" + id).getBytes(StandardCharsets.UTF_8));
-		RemotePlayer fake = new RemotePlayer(level, new GameProfile(uuid, ai.name()));
+		RemotePlayer fake = new AiPlayer(level, new GameProfile(uuid, ai.name()), id);
+		MCEFApi.initialize(); // prepara il browser in anticipo
 		fake.setId(nextId--);
 
 		// 2 blocchi davanti a te, girato verso di te
@@ -107,7 +110,7 @@ public class AiPlayersClient implements ClientModInitializer {
 
 		level.addEntity(fake);
 		spawned.put(id, fake);
-		source.sendFeedback(Component.literal(ai.name() + " spawnato. Tasto destro per aprirlo."));
+		source.sendFeedback(Component.literal(ai.name() + " spawnato. Tasto destro per aprire il menu."));
 		return 1;
 	}
 }
