@@ -16,7 +16,7 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.minecraft.client.player.RemotePlayer;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.Util;
+import com.mojang.blaze3d.Blaze3D;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
@@ -69,7 +69,7 @@ public class AiPlayersClient implements ClientModInitializer {
 			for (var entry : spawned.entrySet()) {
 				if (entry.getValue() == entity) {
 					if (hand == InteractionHand.MAIN_HAND) {
-						Util.getPlatform().openUri(AIS.get(entry.getKey()).url());
+						Blaze3D.openUri(java.net.URI.create(AIS.get(entry.getKey()).url()));
 					}
 					return InteractionResult.FAIL;
 				}
