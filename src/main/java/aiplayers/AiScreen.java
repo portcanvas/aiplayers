@@ -25,7 +25,15 @@ public class AiScreen extends Screen {
 	private static final int WEB_W = 1152;
 	private static final int WEB_H = 720;
 	private static final int STRIPS = 200;
-	private static final double ANGLE = -0.35; // inclinazione in radianti
+	private static final double BASE_ANGLE = -0.35; // inclinazione in radianti
+
+	// stato dell'animazione 3D
+	private double angle = BASE_ANGLE;
+	private double centerX;
+	private double centerY;
+	private double open;
+	private long openedAt;
+	private double cursorX;
 
 	// un browser per ogni AI: la chat resta aperta quando chiudi il menu
 	private static final Map<String, MCEFBrowser> BROWSERS = new HashMap<>();
@@ -44,7 +52,25 @@ public class AiScreen extends Screen {
 
 	@Override
 	protected void init() {
+		// senza questo Minecraft non invia le lettere scritte
+		minecraft.textInputManager().startTextInput(this);
 		attachBrowser();
+		openedAt = System.nanoTime();
+		cursorX = width / 2.0;
+		animate();
+	}
+
+	/** il pannello si apre, galleggia e si gira seguendo il mouse */
+	private void animate() {
+		double t = (System.nanoTime() - openedAt) / 1.0e9;
+		double k = Math.min(1.0, t / 0.25);
+		open = 1.0 - Math.pow(1.0 - k, 3);
+
+		double target = BASE_ANGLE + (cursorX / width - 0.5) * 0.3;
+		angle += (target - angle) * 0.08;
+
+		centerX = width * 0.56;
+		centerY = height / 2.0 + Math.sin(t * 1.6) * 3.0;
 	}
 
 	@Override
@@ -69,7 +95,7 @@ public class AiScreen extends Screen {
 
 	// ---- geometria del pannello ----
 	private double panelW() {
-		return Math.min(width * 0.62, height * 0.72 * WEB_W / WEB_H);
+		return Math.min(width * 0.62, height * 0.72 * WEB_W / WEB_H) * (0.6 + 0.4 * open);
 	}
 
 	private double panelH() {
@@ -83,10 +109,10 @@ public class AiScreen extends Screen {
 	/** da coordinate dello schermo a coordinate del sito (puo' uscire dai bordi) */
 	private double[] toWeb(double mx, double my) {
 		double d = distance();
-		double dx = mx - width / 2.0;
-		double u = dx * d / (Math.cos(ANGLE) * d - dx * Math.sin(ANGLE));
-		double s = d / (d + u * Math.sin(ANGLE));
-		double v = (my - height / 2.0) / s;
+		double dx = mx - centerX;
+		double u = dx * d / (Math.cos(angle) * d - dx * Math.sin(angle));
+		double s = d / (d + u * Math.sin(angle));
+		double v = (my - centerY) / s;
 		return new double[] { (u / panelW() + 0.5) * WEB_W, (v / panelH() + 0.5) * WEB_H };
 	}
 
@@ -101,6 +127,7 @@ public class AiScreen extends Screen {
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		animate();
 		GpuTextureView view = browser == null ? null : browser.getTextureView();
 		double w = panelW();
 		double h = panelH();
@@ -114,7 +141,7 @@ public class AiScreen extends Screen {
 			graphics.centeredText(font, status(), width / 2, height / 2 - 4, 0xFFFFFFFF);
 		}
 
-		graphics.centeredText(font, name + "  -  Esc per chiudere", width / 2, (int) (height / 2.0 - h / 2.0) - 22, 0xFFFFFFFF);
+		graphics.centeredText(font, name + "  -  Esc per chiudere", (int) centerX, (int) (centerY - h / 2.0) - 22, 0xFFFFFFFF);
 	}
 
 	/** disegna il pannello a strisce verticali per dare la prospettiva */
@@ -124,11 +151,11 @@ public class AiScreen extends Screen {
 		for (int i = 0; i < STRIPS; i++) {
 			double a = -w / 2 + w * i / STRIPS;
 			double b = -w / 2 + w * (i + 1) / STRIPS;
-			double x0 = width / 2.0 + a * Math.cos(ANGLE) * d / (d + a * Math.sin(ANGLE));
-			double x1 = width / 2.0 + b * Math.cos(ANGLE) * d / (d + b * Math.sin(ANGLE));
-			double s = d / (d + (a + b) / 2 * Math.sin(ANGLE));
+			double x0 = centerX + a * Math.cos(angle) * d / (d + a * Math.sin(angle));
+			double x1 = centerX + b * Math.cos(angle) * d / (d + b * Math.sin(angle));
+			double s = d / (d + (a + b) / 2 * Math.sin(angle));
 			float x = (float) x0;
-			float y = (float) (height / 2.0 - h / 2 * s);
+			float y = (float) (centerY - h / 2 * s);
 			float sx = (float) ((x1 - x0) / 100);
 			float sy = (float) (h * s / 100);
 
@@ -171,6 +198,7 @@ public class AiScreen extends Screen {
 
 	@Override
 	public void removed() {
+		minecraft.textInputManager().stopTextInput(this);
 		if (browser != null) browser.setFocus(false);
 	}
 
@@ -179,6 +207,8 @@ public class AiScreen extends Screen {
 	public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
 		double[] p = toWeb(event.x(), event.y());
 		if (browser != null && inside(p)) {
+			minecraft.textInputManager().startTextInput(this);
+			browser.setFocus(true);
 			browser.onMouseClicked(new MouseButtonEvent(p[0], p[1], event.buttonInfo()), doubled);
 		}
 		return true;
@@ -195,6 +225,7 @@ public class AiScreen extends Screen {
 
 	@Override
 	public void mouseMoved(double x, double y) {
+		cursorX = x;
 		double[] p = toWeb(x, y);
 		if (browser != null) browser.onMouseMoved((int) p[0], (int) p[1]);
 	}
