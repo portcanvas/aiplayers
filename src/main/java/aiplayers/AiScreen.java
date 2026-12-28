@@ -242,6 +242,8 @@ public class AiScreen extends Screen {
 	public boolean keyPressed(KeyEvent event) {
 		if (event.isEscape()) {
 			minecraft.gui.setScreen(null);
+		} else if (browser != null && event.key() == InputConstants.KEY_F5) {
+			reload();
 		} else if (browser != null && !edit(event)) {
 			browser.onKeyPressed(event);
 		}
@@ -270,6 +272,17 @@ public class AiScreen extends Screen {
 			var method = browser.getClass().getMethod("executeJavaScript", String.class, String.class, int.class);
 			method.setAccessible(true);
 			method.invoke(browser, code, url, 0);
+		} catch (ReflectiveOperationException e) {
+			e.printStackTrace();
+		}
+	}
+
+	// F5: ricarica la pagina
+	private void reload() {
+		try {
+			var method = browser.getClass().getMethod("reload");
+			method.setAccessible(true);
+			method.invoke(browser);
 		} catch (ReflectiveOperationException e) {
 			e.printStackTrace();
 		}
