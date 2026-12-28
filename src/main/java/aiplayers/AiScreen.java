@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
@@ -241,9 +242,25 @@ public class AiScreen extends Screen {
 	public boolean keyPressed(KeyEvent event) {
 		if (event.isEscape()) {
 			minecraft.gui.setScreen(null);
-		} else if (browser != null) {
+		} else if (browser != null && !edit(event)) {
 			browser.onKeyPressed(event);
 		}
+		return true;
+	}
+
+	/** cancellare e selezionare tutto: fatti direttamente nella pagina */
+	private boolean edit(KeyEvent event) {
+		String command;
+		if (event.key() == InputConstants.KEY_BACKSPACE) {
+			command = "delete";
+		} else if (event.key() == InputConstants.KEY_DELETE) {
+			command = "forwardDelete";
+		} else if (event.key() == InputConstants.KEY_A && event.hasControlDown()) {
+			command = "selectAll";
+		} else {
+			return false;
+		}
+		browser.getCefBrowser().executeJavaScript("document.execCommand('" + command + "')", url, 0);
 		return true;
 	}
 
