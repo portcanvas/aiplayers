@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -17,6 +18,7 @@ import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.dimaskama.mcef.api.MCEFApi;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.RemotePlayer;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -50,7 +52,25 @@ public class AiPlayersClient implements ClientModInitializer {
 			var root = ClientCommands.literal("ai");
 
 			for (String id : AIS.keySet()) {
-				root.then(ClientCommands.literal(id).executes(context -> spawn(context.getSource(), id)));
+				root.then(ClientCommands.literal(id)
+						// /ai claude : davanti a te
+						.executes(context -> {
+							var me = context.getSource().getPlayer();
+							double rad = Math.toRadians(me.getYRot());
+							return spawn(context.getSource(), id,
+									me.getX() - Math.sin(rad) * 2, me.getY(), me.getZ() + Math.cos(rad) * 2,
+									me.getYRot() + 180);
+						})
+						// /ai claude x y z direzione : codice ricevuto da un amico
+						.then(ClientCommands.argument("x", DoubleArgumentType.doubleArg())
+								.then(ClientCommands.argument("y", DoubleArgumentType.doubleArg())
+										.then(ClientCommands.argument("z", DoubleArgumentType.doubleArg())
+												.then(ClientCommands.argument("direzione", DoubleArgumentType.doubleArg())
+														.executes(context -> spawn(context.getSource(), id,
+																DoubleArgumentType.getDouble(context, "x"),
+																DoubleArgumentType.getDouble(context, "y"),
+																DoubleArgumentType.getDouble(context, "z"),
+																(float) DoubleArgumentType.getDouble(context, "direzione"))))))));
 			}
 
 			root.then(ClientCommands.literal("rimuovi").executes(context -> {
@@ -86,9 +106,8 @@ public class AiPlayersClient implements ClientModInitializer {
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> spawned.clear());
 	}
 
-	private int spawn(FabricClientCommandSource source, String id) {
+	private int spawn(FabricClientCommandSource source, String id, double x, double y, double z, float yaw) {
 		var level = source.getLevel();
-		var me = source.getPlayer();
 		Ai ai = AIS.get(id);
 
 		RemotePlayer old = spawned.remove(id);
@@ -99,18 +118,18 @@ public class AiPlayersClient implements ClientModInitializer {
 		MCEFApi.initialize(); // prepara il browser in anticipo
 		fake.setId(nextId--);
 
-		// 2 blocchi davanti a te, girato verso di te
-		double rad = Math.toRadians(me.getYRot());
-		double x = me.getX() - Math.sin(rad) * 2;
-		double z = me.getZ() + Math.cos(rad) * 2;
-		float yaw = me.getYRot() + 180;
-		fake.snapTo(x, me.getY(), z, yaw, 0);
+		fake.snapTo(x, y, z, yaw, 0);
 		fake.setYHeadRot(yaw);
 		fake.setYBodyRot(yaw);
 
 		level.addEntity(fake);
 		spawned.put(id, fake);
 		source.sendFeedback(Component.literal(ai.name() + " spawnato. Tasto destro per aprire il menu."));
+
+		// codice da mandare agli amici (clicca per copiarlo)
+		String code = String.format(java.util.Locale.ROOT, "/ai %s %.1f %.1f %.1f %.0f", id, x, y, z, yaw);
+		source.sendFeedback(Component.literal("[Clicca qui per copiare il codice per gli amici]")
+				.withStyle(style -> style.withClickEvent(new ClickEvent.CopyToClipboard(code))));
 		return 1;
 	}
 }

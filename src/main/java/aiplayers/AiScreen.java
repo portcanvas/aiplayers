@@ -43,6 +43,8 @@ public class AiScreen extends Screen {
 	private final String name;
 	private final String url;
 	private MCEFBrowser browser;
+	private static boolean geminiFixed;
+	private int ticks;
 
 	public AiScreen(String id, String name, String url) {
 		super(Component.literal(name));
@@ -78,6 +80,12 @@ public class AiScreen extends Screen {
 	public void tick() {
 		super.tick();
 		attachBrowser();
+
+		// Gemini: presentati come Chrome normale, poi ricarica (una volta sola)
+		if (browser != null && id.equals("gemini") && !geminiFixed && ++ticks == 20) {
+			geminiFixed = true;
+			asChrome();
+		}
 	}
 
 	private void attachBrowser() {
@@ -272,6 +280,22 @@ public class AiScreen extends Screen {
 			var method = browser.getClass().getMethod("executeJavaScript", String.class, String.class, int.class);
 			method.setAccessible(true);
 			method.invoke(browser, code, url, 0);
+		} catch (ReflectiveOperationException e) {
+			e.printStackTrace();
+		}
+	}
+
+	private void asChrome() {
+		try {
+			var get = browser.getClass().getMethod("getDevToolsClient");
+			get.setAccessible(true);
+			Object devTools = get.invoke(browser);
+			var run = devTools.getClass().getMethod("executeDevToolsMethod", String.class, String.class);
+			run.setAccessible(true);
+			String agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+			var done = (CompletableFuture<?>) run.invoke(devTools, "Emulation.setUserAgentOverride",
+					"{\"userAgent\":\"" + agent + "\"}");
+			done.thenRun(() -> minecraft.execute(this::reload));
 		} catch (ReflectiveOperationException e) {
 			e.printStackTrace();
 		}
