@@ -260,8 +260,19 @@ public class AiScreen extends Screen {
 		} else {
 			return false;
 		}
-		browser.getCefBrowser().executeJavaScript("document.execCommand('" + command + "')", url, 0);
+		runScript("document.execCommand('" + command + "')");
 		return true;
+	}
+
+	// chiamata "indiretta": cosi' non serve la libreria del browser per compilare
+	private void runScript(String code) {
+		try {
+			var method = browser.getClass().getMethod("executeJavaScript", String.class, String.class, int.class);
+			method.setAccessible(true);
+			method.invoke(browser, code, url, 0);
+		} catch (ReflectiveOperationException e) {
+			e.printStackTrace();
+		}
 	}
 
 	@Override
