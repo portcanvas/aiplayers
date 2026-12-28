@@ -8,7 +8,7 @@ repositories {
 }
 
 dependencies {
-	implementation "net.dimaskama:mcef-modern:0.3.4+mc26.4.jcef146.0.10"
+	implementation "net.dimaskama:mcef-modern:0.3.4+mc26.4.jcef146.0.10"compileOnly "me.friwi:jcef-api:jcef-d3de827+cef-146.0.10+g8219561+chromium-146.0.7680.179"
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
