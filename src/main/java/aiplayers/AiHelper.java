@@ -22,6 +22,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.component.SwingAnimation;
 
 /** Compagni AI nel tuo mondo, senza altre mod: combattono, tagliano alberi, ti seguono. */
 public class AiHelper implements ClientModInitializer {
@@ -179,7 +180,7 @@ public class AiHelper implements ClientModInitializer {
 			} else {
 				face(body, target.getX(), target.getZ());
 				if (bot.cooldown == 0) {
-					body.swing(InteractionHand.MAIN_HAND);
+					body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
 					target.hurtServer(level, level.damageSources().mobAttack(body), 6.0F);
 					bot.cooldown = 12;
 				}
@@ -203,7 +204,7 @@ public class AiHelper implements ClientModInitializer {
 				walk(level, body, x, z);
 			} else {
 				face(body, x, z);
-				if (bot.chop % 5 == 0) body.swing(InteractionHand.MAIN_HAND);
+				if (bot.chop % 5 == 0) body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
 				if (++bot.chop >= 30) {
 					level.destroyBlock(bot.log, true);
 					bot.log = null;
