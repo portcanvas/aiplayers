@@ -51,7 +51,7 @@ public class AiHelper implements ClientModInitializer {
 	private static final Set<String> SLIM = Set.of("gemini", "copilot", "deepseek");
 	private final Map<String, Bot> bots = new HashMap<>(); // usata solo dal thread del server
 
-	private static final String NO_OP = "Online devi essere operatore (op) del server.";
+	private static final String NO_OP = "Online devi essere op: poi scrivi /ai online.";
 
 	private static final class Online {
 		Job job;
@@ -62,6 +62,7 @@ public class AiHelper implements ClientModInitializer {
 
 	private final Map<String, Online> online = new HashMap<>(); // usata solo dal thread del client
 	private int ticks;
+	private boolean onlineEnabled;
 
 	@Override
 	public void onInitializeClient() {
@@ -87,6 +88,12 @@ public class AiHelper implements ClientModInitializer {
 			}
 
 			dispatcher.register(root);
+
+			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("online").executes(context -> {
+				onlineEnabled = true;
+				context.getSource().sendFeedback(Component.literal("Aiutanti online attivati (serve essere op)."));
+				return 1;
+			})));
 
 			// /ai comando aiutami a tagliare la legna   (senza nome risponde Claude)
 			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("comando")
@@ -177,9 +184,9 @@ public class AiHelper implements ClientModInitializer {
 		return true;
 	}
 
-	/** il server ci manda solo i comandi che possiamo usare: se c'e' summon siamo operatori */
-	private static boolean isOp(Minecraft client) {
-		return client.player != null && client.player.connection.getCommands().getRoot().getChild("summon") != null;
+	/** online si attiva a mano con /ai online, sui server dove sei operatore */
+	private boolean isOp(Minecraft client) {
+		return onlineEnabled && client.player != null;
 	}
 
 	private static String summon(String name, double x, double y, double z) {
@@ -204,6 +211,7 @@ public class AiHelper implements ClientModInitializer {
 	private void thinkOnline(Minecraft client) {
 		if (client.player == null || client.level == null || client.getSingleplayerServer() != null) {
 			online.clear();
+			if (client.player == null) onlineEnabled = false; // uscito dal server
 			return;
 		}
 		if (online.isEmpty() || ++ticks % 2 != 0) return; // un comando ogni 2 tick
