@@ -12,6 +12,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
@@ -45,6 +46,7 @@ public class AiPlayersClient implements ClientModInitializer {
 	// Player finti presenti nel mondo (esistono solo sul tuo client)
 	private final Map<String, RemotePlayer> spawned = new LinkedHashMap<>();
 	private int nextId = -100000; // id negativi: non si scontrano con quelli del server
+	private final java.util.Set<String> following = new java.util.HashSet<>();
 
 	@Override
 	public void onInitializeClient() {
@@ -73,9 +75,30 @@ public class AiPlayersClient implements ClientModInitializer {
 																(float) DoubleArgumentType.getDouble(context, "direzione"))))))));
 			}
 
+			// /ai seguimi claude : ti cammina dietro (lo vedi solo tu, va bene su ogni server)
+			var follow = ClientCommands.literal("seguimi");
+			for (String id : AIS.keySet()) {
+				follow.then(ClientCommands.literal(id).executes(context -> {
+					if (!spawned.containsKey(id)) {
+						var me = context.getSource().getPlayer();
+						spawn(context.getSource(), id, me.getX() + 1, me.getY(), me.getZ() + 1, me.getYRot());
+					}
+					following.add(id);
+					return 1;
+				}));
+			}
+			root.then(follow);
+
+			root.then(ClientCommands.literal("fermo").executes(context -> {
+				following.clear();
+				context.getSource().sendFeedback(Component.literal("Le AI si fermano."));
+				return 1;
+			}));
+
 			root.then(ClientCommands.literal("rimuovi").executes(context -> {
 				spawned.values().forEach(p -> context.getSource().getLevel().removeEntity(p.getId(), Entity.RemovalReason.DISCARDED));
 				spawned.clear();
+				following.clear();
 				context.getSource().sendFeedback(Component.literal("AI rimosse."));
 				return 1;
 			}));
@@ -103,7 +126,40 @@ public class AiPlayersClient implements ClientModInitializer {
 		AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
 				level.isClientSide() && spawned.containsValue(entity) ? InteractionResult.FAIL : InteractionResult.PASS);
 
-		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> spawned.clear());
+		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+			spawned.clear();
+			following.clear();
+		});
+
+		ClientTickEvents.END_CLIENT_TICK.register(this::follow);
+	}
+
+	private void follow(Minecraft client) {
+		if (client.player == null || client.level == null) return;
+
+		for (String id : following) {
+			RemotePlayer fake = spawned.get(id);
+			if (fake == null || fake.level() != client.level) continue;
+
+			double dx = client.player.getX() - fake.getX();
+			double dy = client.player.getY() - fake.getY();
+			double dz = client.player.getZ() - fake.getZ();
+			double length = Math.hypot(dx, dz);
+
+			float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+			fake.setYRot(yaw);
+			fake.setYHeadRot(yaw);
+			fake.setYBodyRot(yaw);
+
+			if (length > 24) {
+				fake.setPos(client.player.getX(), client.player.getY(), client.player.getZ());
+			} else if (length > 2.5) {
+				double step = Math.min(0.28, length - 2.5);
+				fake.setPos(fake.getX() + dx / length * step,
+						fake.getY() + Math.max(-0.4, Math.min(0.4, dy)),
+						fake.getZ() + dz / length * step);
+			}
+		}
 	}
 
 	private int spawn(FabricClientCommandSource source, String id, double x, double y, double z, float yaw) {
