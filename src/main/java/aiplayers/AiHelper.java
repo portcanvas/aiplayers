@@ -1,191 +1,444 @@
 package aiplayers;
 
-import java.nio.charset.StandardCharsets;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
+import java.util.Set;
 
-import com.mojang.authlib.GameProfile;
-import com.mojang.brigadier.arguments.DoubleArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
-import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
-import net.fabricmc.fabric.api.event.player.UseEntityCallback;
-import net.dimaskama.mcef.api.MCEFApi;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.player.RemotePlayer;
-import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.Level;
 
-public class AiPlayersClient implements ClientModInitializer {
-	private record Ai(String name, String url) { }
+/** Compagni AI nel tuo mondo o sui server dove sei op, senza altre mod: combattono, tagliano alberi, ti seguono. */
+public class AiHelper implements ClientModInitializer {
+	private enum Job { COMBATTI, ALBERI, SEGUIMI, FERMO }
 
-	private static final Map<String, Ai> AIS = new LinkedHashMap<>();
-	static {
-		add("claude", "Claude", "https://claude.ai/new");
-		add("chatgpt", "ChatGPT", "https://chatgpt.com/");
-		add("gemini", "Gemini", "https://gemini.google.com/app");
-		add("copilot", "Copilot", "https://copilot.microsoft.com/");
-		add("grok", "Grok", "https://grok.com/");
-		add("perplexity", "Perplexity", "https://www.perplexity.ai/");
-		add("deepseek", "DeepSeek", "https://chat.deepseek.com/");
+	private static final class Bot {
+		final java.util.UUID owner;
+		Job job;
+		LivingEntity body;
+		BlockPos log;
+		int chop;
+		int cooldown;
+
+		Bot(java.util.UUID owner, Job job) {
+			this.owner = owner;
+			this.job = job;
+		}
 	}
 
-	private static void add(String id, String name, String url) {
-		AIS.put(id, new Ai(name, url));
+	private static final String[] NAMES = { "Claude", "ChatGPT", "Gemini", "Copilot", "Grok", "DeepSeek", "Perplexity" };
+	private static final Set<String> SLIM = Set.of("gemini", "copilot", "deepseek");
+	private final Map<String, Bot> bots = new HashMap<>(); // usata solo dal thread del server
+
+	private static final String NO_OP = "Online devi essere operatore (op) del server.";
+
+	private static final class Online {
+		Job job;
+		BlockPos log;
+		int chop;
+		int cooldown;
 	}
 
-	// Player finti presenti nel mondo (esistono solo sul tuo client)
-	private final Map<String, RemotePlayer> spawned = new LinkedHashMap<>();
-	private int nextId = -100000; // id negativi: non si scontrano con quelli del server
-	private final java.util.Set<String> following = new java.util.HashSet<>();
+	private final Map<String, Online> online = new HashMap<>(); // usata solo dal thread del client
+	private int ticks;
 
 	@Override
 	public void onInitializeClient() {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-			var root = ClientCommands.literal("ai");
+			var root = ClientCommands.literal("aiuto");
 
-			for (String id : AIS.keySet()) {
-				root.then(ClientCommands.literal(id)
-						// /ai claude : davanti a te
-						.executes(context -> {
-							var me = context.getSource().getPlayer();
-							double rad = Math.toRadians(me.getYRot());
-							return spawn(context.getSource(), id,
-									me.getX() - Math.sin(rad) * 2, me.getY(), me.getZ() + Math.cos(rad) * 2,
-									me.getYRot() + 180);
-						})
-						// /ai claude x y z direzione : codice ricevuto da un amico
-						.then(ClientCommands.argument("x", DoubleArgumentType.doubleArg())
-								.then(ClientCommands.argument("y", DoubleArgumentType.doubleArg())
-										.then(ClientCommands.argument("z", DoubleArgumentType.doubleArg())
-												.then(ClientCommands.argument("direzione", DoubleArgumentType.doubleArg())
-														.executes(context -> spawn(context.getSource(), id,
-																DoubleArgumentType.getDouble(context, "x"),
-																DoubleArgumentType.getDouble(context, "y"),
-																DoubleArgumentType.getDouble(context, "z"),
-																(float) DoubleArgumentType.getDouble(context, "direzione"))))))));
+			for (String name : NAMES) {
+				var ai = ClientCommands.literal(name.toLowerCase(Locale.ROOT));
+
+				for (Job job : Job.values()) {
+					String word = job == Job.FERMO ? "stop" : job.name().toLowerCase(Locale.ROOT);
+					ai.then(ClientCommands.literal(word).executes(context -> {
+						if (!run(name, job)) {
+							context.getSource().sendFeedback(Component.literal(NO_OP));
+							return 0;
+						}
+						context.getSource().sendFeedback(Component.literal(name + ": va bene!"));
+						return 1;
+					}));
+				}
+
+				root.then(ai);
 			}
-
-			// /ai seguimi claude : ti cammina dietro (lo vedi solo tu, va bene su ogni server)
-			var follow = ClientCommands.literal("seguimi");
-			for (String id : AIS.keySet()) {
-				follow.then(ClientCommands.literal(id).executes(context -> {
-					if (!spawned.containsKey(id)) {
-						var me = context.getSource().getPlayer();
-						spawn(context.getSource(), id, me.getX() + 1, me.getY(), me.getZ() + 1, me.getYRot());
-					}
-					following.add(id);
-					return 1;
-				}));
-			}
-			root.then(follow);
-
-			root.then(ClientCommands.literal("fermo").executes(context -> {
-				following.clear();
-				context.getSource().sendFeedback(Component.literal("Le AI si fermano."));
-				return 1;
-			}));
-
-			root.then(ClientCommands.literal("rimuovi").executes(context -> {
-				spawned.values().forEach(p -> context.getSource().getLevel().removeEntity(p.getId(), Entity.RemovalReason.DISCARDED));
-				spawned.clear();
-				following.clear();
-				context.getSource().sendFeedback(Component.literal("AI rimosse."));
-				return 1;
-			}));
 
 			dispatcher.register(root);
+
+			// /ai comando aiutami a tagliare la legna   (senza nome risponde Claude)
+			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("comando")
+					.then(ClientCommands.argument("testo", StringArgumentType.greedyString()).executes(context -> {
+						String text = StringArgumentType.getString(context, "testo").trim();
+						String lower = text.toLowerCase(Locale.ROOT);
+
+						boolean named = false;
+						for (String name : NAMES) {
+							if (lower.startsWith(name.toLowerCase(Locale.ROOT) + " ")) named = true;
+						}
+
+						if (!order(named ? text : "claude " + text)) {
+							context.getSource().sendFeedback(Component.literal(NO_OP));
+						}
+						return 1;
+					}))));
 		});
 
-		// Tasto destro: apre il sito ufficiale dell'AI. FAIL = nessun pacchetto al server.
-		UseEntityCallback.EVENT.register((player, level, hand, entity, hit) -> {
-			if (!level.isClientSide()) return InteractionResult.PASS;
+		// ordini scritti in chat, es. "claude aiutami a combattere"
+		ClientSendMessageEvents.ALLOW_CHAT.register(message -> !order(message));
 
-			for (var entry : spawned.entrySet()) {
-				if (entry.getValue() == entity) {
-					if (hand == InteractionHand.MAIN_HAND) {
-						Ai ai = AIS.get(entry.getKey());
-						Minecraft.getInstance().gui.setScreen(new AiScreen(entry.getKey(), ai.name(), ai.url()));
-					}
-					return InteractionResult.FAIL;
-				}
-			}
-			return InteractionResult.PASS;
-		});
-
-		// Tasto sinistro: ignorato, per non mandare attacchi al server
-		AttackEntityCallback.EVENT.register((player, level, hand, entity, hit) ->
-				level.isClientSide() && spawned.containsValue(entity) ? InteractionResult.FAIL : InteractionResult.PASS);
-
-		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
-			spawned.clear();
-			following.clear();
-		});
-
-		ClientTickEvents.END_CLIENT_TICK.register(this::follow);
+		ClientTickEvents.END_CLIENT_TICK.register(this::thinkOnline);
+		ServerTickEvents.END_SERVER_TICK.register(server -> bots.forEach((name, bot) -> think(server, name, bot)));
+		ServerLifecycleEvents.SERVER_STOPPED.register(server -> bots.clear());
 	}
 
-	private void follow(Minecraft client) {
-		if (client.player == null || client.level == null) return;
+	/** true se il messaggio era un ordine: in quel caso non viene mandato in chat */
+	private boolean order(String message) {
+		Minecraft client = Minecraft.getInstance();
+		MinecraftServer server = client.getSingleplayerServer();
+		if (client.player == null || (server == null && !isOp(client))) return false;
 
-		for (String id : following) {
-			RemotePlayer fake = spawned.get(id);
-			if (fake == null || fake.level() != client.level) continue;
+		String text = message.toLowerCase(Locale.ROOT).trim();
 
-			double dx = client.player.getX() - fake.getX();
-			double dy = client.player.getY() - fake.getY();
-			double dz = client.player.getZ() - fake.getZ();
-			double length = Math.hypot(dx, dz);
+		for (String name : NAMES) {
+			if (!text.startsWith(name.toLowerCase(Locale.ROOT) + " ")) continue;
 
-			float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-			fake.setYRot(yaw);
-			fake.setYHeadRot(yaw);
-			fake.setYBodyRot(yaw);
-
-			if (length > 24) {
-				fake.setPos(client.player.getX(), client.player.getY(), client.player.getZ());
-			} else if (length > 2.5) {
-				double step = Math.min(0.28, length - 2.5);
-				fake.setPos(fake.getX() + dx / length * step,
-						fake.getY() + Math.max(-0.4, Math.min(0.4, dy)),
-						fake.getZ() + dz / length * step);
+			Job job;
+			String answer;
+			if (text.matches(".*\\b(stop|fermati|basta|aspetta).*")) {
+				job = Job.FERMO;
+				answer = "Ok, mi fermo.";
+			} else if (text.matches(".*(combatt|attacc|difend|mostr|uccidi).*")) {
+				job = Job.COMBATTI;
+				answer = "Arrivo, combatto con te!";
+			} else if (text.matches(".*(alber|legn|tagli|tronc).*")) {
+				job = Job.ALBERI;
+				answer = "Vado a tagliare gli alberi.";
+			} else if (text.matches(".*(segui|vieni|qui).*")) {
+				job = Job.SEGUIMI;
+				answer = "Ti seguo!";
+			} else {
+				client.player.sendSystemMessage(Component.literal("<" + name
+						+ "> Non ho capito. So combattere, tagliare alberi, seguirti e fermarmi."));
+				return true;
 			}
+
+			run(name, job);
+			client.player.sendSystemMessage(Component.literal("<" + name + "> " + answer));
+			return true;
+		}
+		return false;
+	}
+
+	/** nel tuo mondo usa il server interno; online manda comandi, se sei operatore */
+	private boolean run(String name, Job job) {
+		Minecraft client = Minecraft.getInstance();
+		if (client.player == null) return false;
+
+		MinecraftServer server = client.getSingleplayerServer();
+		if (server != null) {
+			var me = client.player.getUUID();
+			server.execute(() -> start(server, me, name, job));
+			return true;
+		}
+
+		if (!isOp(client)) return false;
+
+		Online bot = online.computeIfAbsent(name, key -> new Online());
+		bot.job = job;
+		bot.log = null;
+
+		if (findClient(client, name) == null) {
+			String command = summon(name, client.player.getX() + 1, client.player.getY(), client.player.getZ() + 1);
+			client.player.connection.sendCommand(command);
+		}
+		return true;
+	}
+
+	/** il server ci manda solo i comandi che possiamo usare: se c'e' summon siamo operatori */
+	private static boolean isOp(Minecraft client) {
+		return client.player != null && client.player.connection.getCommands().getRoot().getChild("summon") != null;
+	}
+
+	private static String summon(String name, double x, double y, double z) {
+		String id = name.toLowerCase(Locale.ROOT);
+		String skin = id.equals("perplexity") ? "" : ",profile:{texture:\"aiplayers:skin/" + id + "\",model:\""
+				+ (SLIM.contains(id) ? "slim" : "wide") + "\"}";
+		return String.format(Locale.ROOT,
+				"summon minecraft:mannequin %.2f %.2f %.2f {CustomName:\"%s\",CustomNameVisible:1b,hide_description:1b%s}",
+				x, y, z, name, skin);
+	}
+
+	private static LivingEntity findClient(Minecraft client, String name) {
+		for (Entity e : client.level.entitiesForRendering()) {
+			if (e instanceof LivingEntity living && living.isAlive() && !(e instanceof Player)
+					&& e.getCustomName() != null && e.getCustomName().getString().equals(name)) {
+				return living;
+			}
+		}
+		return null;
+	}
+
+	private void thinkOnline(Minecraft client) {
+		if (client.player == null || client.level == null || client.getSingleplayerServer() != null) {
+			online.clear();
+			return;
+		}
+		if (online.isEmpty() || ++ticks % 2 != 0) return; // un comando ogni 2 tick
+
+		online.forEach((name, bot) -> {
+			LivingEntity body = findClient(client, name);
+			if (body == null || bot.job == Job.FERMO) return;
+			if (bot.cooldown > 0) bot.cooldown--;
+
+			Level level = client.level;
+			if (bot.job == Job.COMBATTI) {
+				LivingEntity target = null;
+				double best = 16;
+				for (Entity e : client.level.entitiesForRendering()) {
+					if (e instanceof Enemy && e instanceof LivingEntity living && living.isAlive() && body.distanceTo(e) < best) {
+						best = body.distanceTo(e);
+						target = living;
+					}
+				}
+
+				if (target == null) {
+					followOnline(client, body);
+				} else if (best > 2.5) {
+					walkOnline(client, body, target.getX(), target.getZ());
+				} else if (bot.cooldown == 0) {
+					client.player.connection.sendCommand("damage " + target.getStringUUID()
+							+ " 6 minecraft:mob_attack by " + body.getStringUUID());
+					bot.cooldown = 6;
+				}
+			} else if (bot.job == Job.ALBERI) {
+				if (bot.log == null || !level.getBlockState(bot.log).is(BlockTags.LOGS)) {
+					bot.chop = 0;
+					bot.log = bot.cooldown == 0 ? nearestLog(level, body) : null;
+					if (bot.cooldown == 0 && bot.log == null) bot.cooldown = 10;
+				}
+
+				if (bot.log == null) {
+					followOnline(client, body);
+					return;
+				}
+
+				double x = bot.log.getX() + 0.5;
+				double z = bot.log.getZ() + 0.5;
+
+				if (Math.hypot(x - body.getX(), z - body.getZ()) > 2.5) {
+					walkOnline(client, body, x, z);
+				} else if (++bot.chop >= 15) {
+					client.player.connection.sendCommand("setblock " + bot.log.getX() + " " + bot.log.getY() + " "
+							+ bot.log.getZ() + " minecraft:air destroy");
+					bot.log = null;
+					bot.cooldown = 3;
+				}
+			} else {
+				followOnline(client, body);
+			}
+		});
+	}
+
+	private static void followOnline(Minecraft client, LivingEntity body) {
+		if (body.distanceTo(client.player) > 24) {
+			move(client, body, client.player.getX(), client.player.getY(), client.player.getZ(), body.getYRot());
+		} else if (body.distanceTo(client.player) > 3) {
+			walkOnline(client, body, client.player.getX(), client.player.getZ());
 		}
 	}
 
-	private int spawn(FabricClientCommandSource source, String id, double x, double y, double z, float yaw) {
-		var level = source.getLevel();
-		Ai ai = AIS.get(id);
+	private static void walkOnline(Minecraft client, LivingEntity body, double x, double z) {
+		double dx = x - body.getX();
+		double dz = z - body.getZ();
+		double length = Math.hypot(dx, dz);
+		if (length < 0.1) return;
 
-		RemotePlayer old = spawned.remove(id);
-		if (old != null) level.removeEntity(old.getId(), Entity.RemovalReason.DISCARDED);
+		double nx = body.getX() + dx / length * 0.4;
+		double nz = body.getZ() + dz / length * 0.4;
+		double ny = body.getY();
+		BlockPos next = BlockPos.containing(nx, ny, nz);
 
-		UUID uuid = UUID.nameUUIDFromBytes(("aiplayers:" + id).getBytes(StandardCharsets.UTF_8));
-		RemotePlayer fake = new AiPlayer(level, new GameProfile(uuid, ai.name()), id);
-		MCEFApi.initialize(); // prepara il browser in anticipo
-		fake.setId(nextId--);
+		if (solid(client.level, next)) {
+			if (solid(client.level, next.above()) || solid(client.level, next.above(2))) return; // muro
+			ny = next.getY() + 1;
+		} else if (!solid(client.level, next.below())) {
+			ny -= 0.5;
+		}
 
-		fake.snapTo(x, y, z, yaw, 0);
-		fake.setYHeadRot(yaw);
-		fake.setYBodyRot(yaw);
+		move(client, body, nx, ny, nz, (float) Math.toDegrees(Math.atan2(-dx, dz)));
+	}
 
-		level.addEntity(fake);
-		spawned.put(id, fake);
-		source.sendFeedback(Component.literal(ai.name() + " spawnato. Tasto destro per aprire il menu."));
+	private static void move(Minecraft client, LivingEntity body, double x, double y, double z, float yaw) {
+		client.player.connection.sendCommand(String.format(Locale.ROOT, "tp %s %.2f %.2f %.2f %.1f 0",
+				body.getStringUUID(), x, y, z, yaw));
+	}
 
-		// codice da mandare agli amici (clicca per copiarlo)
-		String code = String.format(java.util.Locale.ROOT, "/ai %s %.1f %.1f %.1f %.0f", id, x, y, z, yaw);
-		source.sendFeedback(Component.literal("[Clicca qui per copiare il codice per gli amici]")
-				.withStyle(style -> style.withClickEvent(new ClickEvent.CopyToClipboard(code))));
-		return 1;
+	private void start(MinecraftServer server, java.util.UUID owner, String name, Job job) {
+		ServerPlayer me = server.getPlayerList().getPlayer(owner);
+		if (me == null) return;
+		ServerLevel level = me.level();
+
+		Bot bot = new Bot(owner, job);
+		bot.body = find(level, name);
+
+		if (bot.body == null) {
+			server.getCommands().performPrefixedCommand(
+					server.createCommandSourceStack().withLevel(level).withSuppressedOutput(),
+					summon(name, me.getX() + 1, me.getY(), me.getZ() + 1));
+			bot.body = find(level, name);
+		}
+
+		if (bot.body != null) bots.put(name, bot);
+	}
+
+	private static LivingEntity find(ServerLevel level, String name) {
+		for (Entity e : level.getAllEntities()) {
+			if (e instanceof LivingEntity living && living.isAlive() && !(e instanceof ServerPlayer)
+					&& e.getCustomName() != null && e.getCustomName().getString().equals(name)) {
+				return living;
+			}
+		}
+		return null;
+	}
+
+	private void think(MinecraftServer server, String name, Bot bot) {
+		ServerPlayer me = server.getPlayerList().getPlayer(bot.owner);
+		LivingEntity body = bot.body;
+		if (me == null || body == null || !body.isAlive() || bot.job == Job.FERMO) return;
+
+		ServerLevel level = me.level();
+		if (body.level() != level) return;
+		if (bot.cooldown > 0) bot.cooldown--;
+
+		if (bot.job == Job.COMBATTI) {
+			LivingEntity target = null;
+			double best = 16;
+			for (Entity e : level.getAllEntities()) {
+				if (e instanceof Enemy && e instanceof LivingEntity living && living.isAlive() && body.distanceTo(e) < best) {
+					best = body.distanceTo(e);
+					target = living;
+				}
+			}
+
+			if (target == null) {
+				follow(level, body, me);
+			} else if (best > 2.5) {
+				walk(level, body, target.getX(), target.getZ());
+			} else {
+				face(body, target.getX(), target.getZ());
+				if (bot.cooldown == 0) {
+					body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+					target.hurtServer(level, level.damageSources().mobAttack(body), 6.0F);
+					bot.cooldown = 12;
+				}
+			}
+		} else if (bot.job == Job.ALBERI) {
+			if (bot.log == null || !level.getBlockState(bot.log).is(BlockTags.LOGS)) {
+				bot.chop = 0;
+				bot.log = bot.cooldown == 0 ? nearestLog(level, body) : null;
+				if (bot.cooldown == 0 && bot.log == null) bot.cooldown = 20;
+			}
+
+			if (bot.log == null) {
+				follow(level, body, me);
+				return;
+			}
+
+			double x = bot.log.getX() + 0.5;
+			double z = bot.log.getZ() + 0.5;
+
+			if (Math.hypot(x - body.getX(), z - body.getZ()) > 2.5) {
+				walk(level, body, x, z);
+			} else {
+				face(body, x, z);
+				if (bot.chop % 5 == 0) body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+				if (++bot.chop >= 30) {
+					level.destroyBlock(bot.log, true);
+					bot.log = null;
+				}
+			}
+		} else {
+			follow(level, body, me);
+		}
+	}
+
+	private static BlockPos nearestLog(Level level, LivingEntity body) {
+		BlockPos feet = body.blockPosition();
+		BlockPos found = null;
+		double best = Double.MAX_VALUE;
+
+		for (BlockPos pos : BlockPos.betweenClosed(feet.offset(-16, -1, -16), feet.offset(16, 5, 16))) {
+			double d = pos.distSqr(feet);
+			if (d < best && level.getBlockState(pos).is(BlockTags.LOGS)) {
+				best = d;
+				found = pos.immutable();
+			}
+		}
+		return found;
+	}
+
+	private static void follow(ServerLevel level, LivingEntity body, ServerPlayer me) {
+		if (body.distanceTo(me) > 24) {
+			body.teleportTo(me.getX(), me.getY(), me.getZ()); // troppo lontano: ti raggiunge
+		} else if (body.distanceTo(me) > 3) {
+			walk(level, body, me.getX(), me.getZ());
+		}
+	}
+
+	private static void face(LivingEntity body, double x, double z) {
+		float yaw = (float) Math.toDegrees(Math.atan2(-(x - body.getX()), z - body.getZ()));
+		body.setYRot(yaw);
+		body.setYHeadRot(yaw);
+		body.setYBodyRot(yaw);
+	}
+
+	/** un passetto verso la meta: sale di un blocco, scende se sotto e' vuoto */
+	private static void walk(ServerLevel level, LivingEntity body, double x, double z) {
+		double dx = x - body.getX();
+		double dz = z - body.getZ();
+		double length = Math.hypot(dx, dz);
+		if (length < 0.1) return;
+
+		face(body, x, z);
+		double nx = body.getX() + dx / length * 0.2;
+		double nz = body.getZ() + dz / length * 0.2;
+		double ny = body.getY();
+		BlockPos next = BlockPos.containing(nx, ny, nz);
+
+		if (solid(level, next)) {
+			if (solid(level, next.above()) || solid(level, next.above(2))) return; // muro
+			ny = next.getY() + 1;
+		} else if (!solid(level, next.below())) {
+			ny -= 0.5;
+		}
+
+		body.teleportTo(nx, ny, nz);
+	}
+
+	private static boolean solid(Level level, BlockPos pos) {
+		return !level.getBlockState(pos).getCollisionShape(level, pos).isEmpty();
 	}
 }
