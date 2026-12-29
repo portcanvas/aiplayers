@@ -5,7 +5,7 @@
   "name": "AI Players",
   "description": "Player delle AI visibili solo a te.",
   "environment": "client",
-  "entrypoints": { "client": ["aiplayers.AiPlayersClient"] },
+  "entrypoints": { "client": ["aiplayers.AiPlayersClient", "aiplayers.AiHelper", "aiplayers.AiKeys"] },
   "depends": {
     "fabricloader": ">=0.20.1",
     "minecraft": "~26.4",
