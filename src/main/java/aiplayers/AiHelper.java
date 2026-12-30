@@ -66,7 +66,7 @@ public class AiHelper implements ClientModInitializer {
 
 	private final Map<String, Online> online = new HashMap<>(); // usata solo dal thread del client
 	private int ticks;
-	private boolean onlineEnabled;
+	static boolean onlineEnabled; // usato anche per la chat delle AI
 
 	@Override
 	public void onInitializeClient() {
@@ -83,7 +83,7 @@ public class AiHelper implements ClientModInitializer {
 							context.getSource().sendFeedback(Component.literal(NO_OP));
 							return 0;
 						}
-						context.getSource().sendFeedback(Component.literal(name + ": okay!"));
+						announce(Minecraft.getInstance(), name, "Okay!");
 						return 1;
 					}));
 				}
@@ -160,10 +160,22 @@ public class AiHelper implements ClientModInitializer {
 			}
 
 			run(name, job);
-			client.player.sendSystemMessage(Component.literal("<" + name + "> " + answer));
+			announce(client, name, answer);
 			return true;
 		}
 		return false;
+	}
+
+	/** nel tuo mondo lo leggono tutti i giocatori, altrove solo tu */
+	private static void announce(Minecraft client, String name, String text) {
+		MinecraftServer server = client.getSingleplayerServer();
+		if (server == null) {
+			client.player.sendSystemMessage(Component.literal("<" + name + "> " + text));
+			return;
+		}
+		server.execute(() -> server.getCommands().performPrefixedCommand(
+				server.createCommandSourceStack().withSuppressedOutput(),
+				"tellraw @a {text:\"<" + name + "> " + text + "\"}"));
 	}
 
 	/** nel tuo mondo usa il server interno; online manda comandi, se sei operatore */
