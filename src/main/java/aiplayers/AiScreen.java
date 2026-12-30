@@ -26,7 +26,7 @@ import org.joml.Matrix3x2f;
 public class AiScreen extends Screen {
 	private static final int WEB_W = 1152;
 	private static final int WEB_H = 720;
-	private static final int STRIPS = 200;
+	private static final int STRIPS = 80;
 	private static final double BASE_ANGLE = -0.35; // inclinazione in radianti
 
 	// stato dell'animazione 3D
@@ -176,7 +176,7 @@ public class AiScreen extends Screen {
 		strips(graphics, w * 0.4, 2, null, 0xFF000000 | color, 0, -(h / 2.0 + 13));
 		graphics.centeredText(font, name, (int) centerX, (int) (centerY - h / 2.0) - 26, 0xFFFFFFFF);
 		graphics.centeredText(font, "Esc chiudi   F5 ricarica   F6/F7 dimensione   F8 dritto/3D",
-				width / 2, height - 14, 0xFFCCCCCC);
+				width / 2, 6, 0xFFCCCCCC);
 	}
 
 	private int accent() {
@@ -204,7 +204,12 @@ public class AiScreen extends Screen {
 			double s = d / (d + (a + b) / 2 * Math.sin(angle));
 			float x = (float) (x0 + offsetX);
 			float y = (float) (centerY + (offsetY - h / 2) * s);
-			float sx = (float) ((x1 - x0) / 100);
+			// ogni striscia copre un pelo la successiva, cosi' non restano righe tra una e l'altra
+			// (solo per i colori pieni: sui trasparenti si vedrebbe il doppio)
+			boolean solidStrip = view != null || (color >>> 24) == 0xFF;
+			double extra = solidStrip && i < STRIPS - 1 ? 1.0 : 0.0;
+			float sx = (float) ((x1 - x0 + extra) / 100);
+			float u1 = (float) ((i + 1 + extra / (x1 - x0)) / STRIPS);
 			float sy = (float) (h * s / 100);
 
 			if (view == null) {
@@ -219,7 +224,7 @@ public class AiScreen extends Screen {
 						TextureSetup.singleTexture(view, RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR)),
 						new Matrix3x2f(graphics.pose()).translate(x, y).scale(sx, sy),
 						0, 0, 100, 100,
-						(float) i / STRIPS, (float) (i + 1) / STRIPS,
+						(float) i / STRIPS, Math.min(1.0F, u1),
 						0.0F, 1.0F,
 						0xFFFFFFFF,
 						graphics.scissorStack.peek()));
