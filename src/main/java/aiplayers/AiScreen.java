@@ -175,7 +175,7 @@ public class AiScreen extends Screen {
 		strips(graphics, w * 0.4, 18, null, 0xE0101010, 0, -(h / 2.0 + 22));
 		strips(graphics, w * 0.4, 2, null, 0xFF000000 | color, 0, -(h / 2.0 + 13));
 		graphics.centeredText(font, name, (int) centerX, (int) (centerY - h / 2.0) - 26, 0xFFFFFFFF);
-		graphics.centeredText(font, "Esc chiudi   F5 ricarica   F6/F7 dimensione   F8 dritto/3D",
+		graphics.centeredText(font, "Esc close   F5 reload   F6/F7 size   F8 flat/3D",
 				width / 2, 6, 0xFFCCCCCC);
 	}
 
@@ -234,9 +234,9 @@ public class AiScreen extends Screen {
 
 	private static String status() {
 		MCEFApi.Initialization init = MCEFApi.initialize();
-		if (init.getFuture().isCompletedExceptionally()) return "Il browser non e' partito: guarda i Logs";
+		if (init.getFuture().isCompletedExceptionally()) return "The browser did not start: check the logs";
 		float p = init.getPercentage();
-		return "Preparo il browser... " + init.getStage() + (p >= 0 ? " " + (int) p + "%" : "");
+		return "Preparing the browser... " + init.getStage() + (p >= 0 ? " " + (int) p + "%" : "");
 	}
 
 	@Override
