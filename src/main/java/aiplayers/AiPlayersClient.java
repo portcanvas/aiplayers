@@ -107,6 +107,25 @@ public class AiPlayersClient implements ClientModInitializer {
 				return 1;
 			})));
 
+			// /ai say claude ciao a tutti      : scrive in chat, lo vedono tutti
+			// /ai paste claude                  : manda in chat la risposta che hai copiato dal pannello
+			var say = ClientCommands.literal("say");
+			var paste = ClientCommands.literal("paste");
+			for (var entry : AIS.entrySet()) {
+				String name = entry.getValue().name();
+				say.then(ClientCommands.literal(entry.getKey()).then(ClientCommands.argument("message",
+						com.mojang.brigadier.arguments.StringArgumentType.greedyString()).executes(context -> {
+					chat(name, com.mojang.brigadier.arguments.StringArgumentType.getString(context, "message"));
+					return 1;
+				})));
+				paste.then(ClientCommands.literal(entry.getKey()).executes(context -> {
+					chat(name, Minecraft.getInstance().keyboardHandler.getClipboard());
+					return 1;
+				}));
+			}
+			root.then(say);
+			root.then(paste);
+
 			root.then(ClientCommands.literal("remove").executes(context -> {
 				spawned.values().forEach(p -> context.getSource().getLevel().removeEntity(p.getId(), Entity.RemovalReason.DISCARDED));
 				spawned.clear();
@@ -145,6 +164,38 @@ public class AiPlayersClient implements ClientModInitializer {
 
 		ClientTickEvents.END_CLIENT_TICK.register(this::follow);
 		ClientTickEvents.END_CLIENT_TICK.register(this::assist);
+	}
+
+	/** nel tuo mondo (o da op con /ai online) esce come <Claude>; altrove il server mette anche il tuo nome */
+	private static void chat(String name, String text) {
+		var me = Minecraft.getInstance().player;
+		if (me == null) return;
+
+		// niente a capo o simboli che il server rifiuta
+		String clean = text.replaceAll("\\s+", " ").replaceAll("[\\p{Cntrl}\u00a7]", "").trim();
+		String prefix = "<" + name + "> ";
+		var server = Minecraft.getInstance().getSingleplayerServer();
+		// il testo dentro il comando tellraw: protegge \ e virgolette
+		String quoted = (prefix + clean).replace("\\", "\\\\").replace("\"", "\\\"");
+		String tellraw = "tellraw @a {text:\"" + quoted + "\"}";
+
+		if (server != null) {
+			server.execute(() -> server.getCommands().performPrefixedCommand(
+					server.createCommandSourceStack().withSuppressedOutput(), tellraw));
+			return;
+		}
+		if (AiHelper.onlineEnabled) {
+			me.connection.sendCommand(tellraw);
+			return;
+		}
+		int room = 256 - prefix.length();
+
+		for (int i = 0; i < 3 && !clean.isEmpty(); i++) {
+			int end = Math.min(room, clean.length());
+			if (end < clean.length() && clean.lastIndexOf(' ', end) > 0) end = clean.lastIndexOf(' ', end);
+			me.connection.sendChat(prefix + clean.substring(0, end));
+			clean = clean.substring(end).trim();
+		}
 	}
 
 	private void ask(String question) {
