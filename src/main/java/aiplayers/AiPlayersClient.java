@@ -47,6 +47,10 @@ public class AiPlayersClient implements ClientModInitializer {
 	private final Map<String, RemotePlayer> spawned = new LinkedHashMap<>();
 	private int nextId = -100000; // id negativi: non si scontrano con quelli del server
 	private final java.util.Set<String> following = new java.util.HashSet<>();
+	private boolean openAsk;
+	private boolean lowHealth;
+	private boolean lowFood;
+	private boolean lowTool;
 
 	@Override
 	public void onInitializeClient() {
@@ -67,16 +71,16 @@ public class AiPlayersClient implements ClientModInitializer {
 						.then(ClientCommands.argument("x", DoubleArgumentType.doubleArg())
 								.then(ClientCommands.argument("y", DoubleArgumentType.doubleArg())
 										.then(ClientCommands.argument("z", DoubleArgumentType.doubleArg())
-												.then(ClientCommands.argument("direzione", DoubleArgumentType.doubleArg())
+												.then(ClientCommands.argument("direction", DoubleArgumentType.doubleArg())
 														.executes(context -> spawn(context.getSource(), id,
 																DoubleArgumentType.getDouble(context, "x"),
 																DoubleArgumentType.getDouble(context, "y"),
 																DoubleArgumentType.getDouble(context, "z"),
-																(float) DoubleArgumentType.getDouble(context, "direzione"))))))));
+																(float) DoubleArgumentType.getDouble(context, "direction"))))))));
 			}
 
-			// /ai seguimi claude : ti cammina dietro (lo vedi solo tu, va bene su ogni server)
-			var follow = ClientCommands.literal("seguimi");
+			// /ai follow claude : ti cammina dietro (lo vedi solo tu, va bene su ogni server)
+			var follow = ClientCommands.literal("follow");
 			for (String id : AIS.keySet()) {
 				follow.then(ClientCommands.literal(id).executes(context -> {
 					if (!spawned.containsKey(id)) {
@@ -89,17 +93,25 @@ public class AiPlayersClient implements ClientModInitializer {
 			}
 			root.then(follow);
 
-			root.then(ClientCommands.literal("fermo").executes(context -> {
+			root.then(ClientCommands.literal("stay").executes(context -> {
 				following.clear();
-				context.getSource().sendFeedback(Component.literal("Le AI si fermano."));
+				context.getSource().sendFeedback(Component.literal("The AIs stop following."));
 				return 1;
 			}));
 
-			root.then(ClientCommands.literal("rimuovi").executes(context -> {
+			// /ai ask how do I make a beacon? : copia domanda + la tua situazione e apre Claude
+			root.then(ClientCommands.literal("ask").then(ClientCommands.argument("question",
+					com.mojang.brigadier.arguments.StringArgumentType.greedyString()).executes(context -> {
+				ask(com.mojang.brigadier.arguments.StringArgumentType.getString(context, "question"));
+				context.getSource().sendFeedback(Component.literal("Question copied: click Claude's chat box, press Ctrl+V and Enter."));
+				return 1;
+			})));
+
+			root.then(ClientCommands.literal("remove").executes(context -> {
 				spawned.values().forEach(p -> context.getSource().getLevel().removeEntity(p.getId(), Entity.RemovalReason.DISCARDED));
 				spawned.clear();
 				following.clear();
-				context.getSource().sendFeedback(Component.literal("AI rimosse."));
+				context.getSource().sendFeedback(Component.literal("AIs removed."));
 				return 1;
 			}));
 
@@ -132,6 +144,54 @@ public class AiPlayersClient implements ClientModInitializer {
 		});
 
 		ClientTickEvents.END_CLIENT_TICK.register(this::follow);
+		ClientTickEvents.END_CLIENT_TICK.register(this::assist);
+	}
+
+	private void ask(String question) {
+		Minecraft client = Minecraft.getInstance();
+		var me = client.player;
+
+		StringBuilder items = new StringBuilder();
+		for (int i = 0; i < me.getInventory().getContainerSize(); i++) {
+			var stack = me.getInventory().getItem(i);
+			if (!stack.isEmpty()) items.append(stack.getCount()).append("x ").append(stack.getHoverName().getString()).append(", ");
+		}
+
+		client.keyboardHandler.setClipboard("I am playing Minecraft Java. " + question
+				+ "\nMy status: health " + (int) me.getHealth() + "/20, food " + me.getFoodData().getFoodLevel()
+				+ "/20, position " + me.blockPosition().getX() + " " + me.blockPosition().getY() + " " + me.blockPosition().getZ()
+				+ ".\nInventory: " + (items.length() == 0 ? "empty" : items.toString()));
+
+		openAsk = true; // si apre dopo che la chat si e' chiusa
+	}
+
+	/** apre il pannello dopo /ai chiedi e avvisa per vita, fame e attrezzo */
+	private void assist(Minecraft client) {
+		var me = client.player;
+		if (me == null) return;
+
+		if (openAsk) {
+			openAsk = false;
+			Ai ai = AIS.get("claude");
+			client.gui.setScreen(new AiScreen("claude", ai.name(), ai.url()));
+		}
+
+		boolean health = me.getHealth() > 0 && me.getHealth() <= 6;
+		boolean food = me.getFoodData().getFoodLevel() <= 6;
+		var hand = me.getMainHandItem();
+		boolean tool = hand.isDamageableItem() && hand.getMaxDamage() - hand.getDamageValue() <= 10;
+
+		if (health && !lowHealth) warn(client, "Careful, your health is low!");
+		if (food && !lowFood) warn(client, "Eat something, you are hungry.");
+		if (tool && !lowTool) warn(client, "The tool in your hand is about to break.");
+
+		lowHealth = health;
+		lowFood = food;
+		lowTool = tool;
+	}
+
+	private static void warn(Minecraft client, String text) {
+		client.player.sendSystemMessage(Component.literal("<Claude> " + text));
 	}
 
 	private void follow(Minecraft client) {
@@ -180,11 +240,11 @@ public class AiPlayersClient implements ClientModInitializer {
 
 		level.addEntity(fake);
 		spawned.put(id, fake);
-		source.sendFeedback(Component.literal(ai.name() + " spawnato. Tasto destro per aprire il menu."));
+		source.sendFeedback(Component.literal(ai.name() + " spawned. Right-click to open the menu."));
 
 		// codice da mandare agli amici (clicca per copiarlo)
 		String code = String.format(java.util.Locale.ROOT, "/ai %s %.1f %.1f %.1f %.0f", id, x, y, z, yaw);
-		source.sendFeedback(Component.literal("[Clicca qui per copiare il codice per gli amici]")
+		source.sendFeedback(Component.literal("[Click here to copy the code for your friends]")
 				.withStyle(style -> style.withClickEvent(new ClickEvent.CopyToClipboard(code))));
 		return 1;
 	}
