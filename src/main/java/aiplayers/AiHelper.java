@@ -33,7 +33,7 @@ import net.minecraft.world.phys.AABB;
 
 /** Compagni AI nel tuo mondo o sui server dove sei op, senza altre mod: combattono, tagliano alberi, ti seguono. */
 public class AiHelper implements ClientModInitializer {
-	private enum Job { COMBATTI, ALBERI, MINA, SEGUIMI, FERMO }
+	private enum Job { FIGHT, CHOP, MINE, FOLLOW, IDLE }
 
 	private static final class Bot {
 		final java.util.UUID owner;
@@ -55,7 +55,7 @@ public class AiHelper implements ClientModInitializer {
 	private static final Set<String> SLIM = Set.of("gemini", "copilot", "deepseek");
 	private final Map<String, Bot> bots = new HashMap<>(); // usata solo dal thread del server
 
-	private static final String NO_OP = "Online devi essere op: poi scrivi /ai online.";
+	private static final String NO_OP = "Online you must be op, then type /ai online.";
 
 	private static final class Online {
 		Job job;
@@ -71,19 +71,19 @@ public class AiHelper implements ClientModInitializer {
 	@Override
 	public void onInitializeClient() {
 		ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-			var root = ClientCommands.literal("aiuto");
+			var root = ClientCommands.literal("helper");
 
 			for (String name : NAMES) {
 				var ai = ClientCommands.literal(name.toLowerCase(Locale.ROOT));
 
 				for (Job job : Job.values()) {
-					String word = job == Job.FERMO ? "stop" : job.name().toLowerCase(Locale.ROOT);
+					String word = job == Job.IDLE ? "stop" : job.name().toLowerCase(Locale.ROOT);
 					ai.then(ClientCommands.literal(word).executes(context -> {
 						if (!run(name, job)) {
 							context.getSource().sendFeedback(Component.literal(NO_OP));
 							return 0;
 						}
-						context.getSource().sendFeedback(Component.literal(name + ": va bene!"));
+						context.getSource().sendFeedback(Component.literal(name + ": okay!"));
 						return 1;
 					}));
 				}
@@ -95,14 +95,14 @@ public class AiHelper implements ClientModInitializer {
 
 			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("online").executes(context -> {
 				onlineEnabled = true;
-				context.getSource().sendFeedback(Component.literal("Aiutanti online attivati (serve essere op)."));
+				context.getSource().sendFeedback(Component.literal("Online helpers enabled (you need op)."));
 				return 1;
 			})));
 
 			// /ai comando aiutami a tagliare la legna   (senza nome risponde Claude)
-			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("comando")
-					.then(ClientCommands.argument("testo", StringArgumentType.greedyString()).executes(context -> {
-						String text = StringArgumentType.getString(context, "testo").trim();
+			dispatcher.register(ClientCommands.literal("ai").then(ClientCommands.literal("command")
+					.then(ClientCommands.argument("text", StringArgumentType.greedyString()).executes(context -> {
+						String text = StringArgumentType.getString(context, "text").trim();
 						String lower = text.toLowerCase(Locale.ROOT);
 
 						boolean named = false;
@@ -117,7 +117,7 @@ public class AiHelper implements ClientModInitializer {
 					}))));
 		});
 
-		// ordini scritti in chat, es. "claude aiutami a combattere"
+		// orders typed in chat, e.g. "claude help me fight"
 		ClientSendMessageEvents.ALLOW_CHAT.register(message -> !order(message));
 
 		ClientTickEvents.END_CLIENT_TICK.register(this::thinkOnline);
@@ -138,24 +138,24 @@ public class AiHelper implements ClientModInitializer {
 
 			Job job;
 			String answer;
-			if (text.matches(".*\\b(stop|fermati|basta|aspetta).*")) {
-				job = Job.FERMO;
-				answer = "Ok, mi fermo.";
-			} else if (text.matches(".*(combatt|attacc|difend|mostr|uccidi).*")) {
-				job = Job.COMBATTI;
-				answer = "Arrivo, combatto con te!";
-			} else if (text.matches(".*(alber|legn|tagli|tronc).*")) {
-				job = Job.ALBERI;
-				answer = "Vado a tagliare gli alberi.";
-			} else if (text.matches(".*(\\bmina|minare|scava|pietra|mineral|diamant|ferro|carbone).*")) {
-				job = Job.MINA;
-				answer = "Vado a minare.";
-			} else if (text.matches(".*(segui|vieni|qui).*")) {
-				job = Job.SEGUIMI;
-				answer = "Ti seguo!";
+			if (text.matches(".*\\b(stop|wait|fermati|basta|aspetta)\\b.*")) {
+				job = Job.IDLE;
+				answer = "Okay, I will stop.";
+			} else if (text.matches(".*(fight|attack|defend|kill|monster|combatt|attacc|difend|mostr|uccidi).*")) {
+				job = Job.FIGHT;
+				answer = "Coming, I will fight with you!";
+			} else if (text.matches(".*(\\btrees?\\b|\\bwood\\b|\\bchop|\\blogs?\\b|alber|legn|tagli|tronc).*")) {
+				job = Job.CHOP;
+				answer = "I am going to chop trees.";
+			} else if (text.matches(".*(\\bmine\\b|\\bmining|\\bdig|\\bstone|\\bores?\\b|diamond|\\biron|\\bcoal|\\bmina|minare|scava|pietra|mineral|diamant|ferro|carbone).*")) {
+				job = Job.MINE;
+				answer = "I am going mining.";
+			} else if (text.matches(".*(follow|\\bcome\\b|\\bhere\\b|segui|vieni|qui).*")) {
+				job = Job.FOLLOW;
+				answer = "Following you!";
 			} else {
 				client.player.sendSystemMessage(Component.literal("<" + name
-						+ "> Non ho capito. So combattere, tagliare alberi, minare, seguirti e fermarmi."));
+						+ "> I did not understand. I can fight, chop trees, mine, follow you and stop."));
 				return true;
 			}
 
@@ -225,11 +225,11 @@ public class AiHelper implements ClientModInitializer {
 
 		online.forEach((name, bot) -> {
 			LivingEntity body = findClient(client, name);
-			if (body == null || bot.job == Job.FERMO) return;
+			if (body == null || bot.job == Job.IDLE) return;
 			if (bot.cooldown > 0) bot.cooldown--;
 
 			Level level = client.level;
-			if (bot.job == Job.COMBATTI) {
+			if (bot.job == Job.FIGHT) {
 				LivingEntity target = null;
 				double best = 16;
 				for (Entity e : client.level.entitiesForRendering()) {
@@ -248,7 +248,7 @@ public class AiHelper implements ClientModInitializer {
 							+ " 6 minecraft:mob_attack by " + body.getStringUUID());
 					bot.cooldown = 6;
 				}
-			} else if (bot.job == Job.ALBERI || bot.job == Job.MINA) {
+			} else if (bot.job == Job.CHOP || bot.job == Job.MINE) {
 				if (bot.log == null || !wanted(level, bot.log, bot.job)) {
 					bot.chop = 0;
 					bot.log = bot.cooldown == 0 ? nearest(level, body, bot.job, Set.of()) : null;
@@ -342,13 +342,13 @@ public class AiHelper implements ClientModInitializer {
 	private void think(MinecraftServer server, String name, Bot bot) {
 		ServerPlayer me = server.getPlayerList().getPlayer(bot.owner);
 		LivingEntity body = bot.body;
-		if (me == null || body == null || !body.isAlive() || bot.job == Job.FERMO) return;
+		if (me == null || body == null || !body.isAlive() || bot.job == Job.IDLE) return;
 
 		ServerLevel level = me.level();
 		if (body.level() != level) return;
 		if (bot.cooldown > 0) bot.cooldown--;
 
-		if (bot.job == Job.COMBATTI) {
+		if (bot.job == Job.FIGHT) {
 			LivingEntity target = null;
 			double best = 16;
 			for (Entity e : level.getAllEntities()) {
@@ -370,7 +370,7 @@ public class AiHelper implements ClientModInitializer {
 					bot.cooldown = 12;
 				}
 			}
-		} else if (bot.job == Job.ALBERI || bot.job == Job.MINA) {
+		} else if (bot.job == Job.CHOP || bot.job == Job.MINE) {
 			if (bot.log == null || !wanted(level, bot.log, bot.job)) {
 				bot.chop = 0;
 				bot.tries = 0;
@@ -411,7 +411,7 @@ public class AiHelper implements ClientModInitializer {
 
 	/** e' un blocco che interessa a questo lavoro? */
 	private static boolean wanted(Level level, BlockPos pos, Job job) {
-		if (job == Job.ALBERI) return level.getBlockState(pos).is(BlockTags.LOGS);
+		if (job == Job.CHOP) return level.getBlockState(pos).is(BlockTags.LOGS);
 
 		String block = level.getBlockState(pos).getBlock().getDescriptionId();
 		return block.endsWith("_ore") || block.endsWith(".stone") || block.endsWith(".deepslate");
@@ -426,7 +426,7 @@ public class AiHelper implements ClientModInitializer {
 			if (skip.contains(pos) || !wanted(level, pos, job)) continue;
 			double d = pos.distSqr(feet);
 
-			if (job == Job.MINA) {
+			if (job == Job.MINE) {
 				boolean ore = level.getBlockState(pos).getBlock().getDescriptionId().endsWith("_ore");
 				if (!ore && pos.getY() < feet.getY()) continue; // non scava il pavimento
 				// solo blocchi scoperti, che si vedono
