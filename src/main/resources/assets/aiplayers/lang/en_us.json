@@ -1,1 +1,4 @@
-{ "key.aiplayers.claude": "Apri Claude", "key.aiplayers.gemini": "Apri Gemini" }
+{
+	"key.aiplayers.claude": "Open Claude",
+	"key.aiplayers.gemini": "Open Gemini"
+}
