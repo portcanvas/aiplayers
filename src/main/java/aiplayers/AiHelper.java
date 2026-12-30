@@ -24,14 +24,16 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
 
 /** Compagni AI nel tuo mondo o sui server dove sei op, senza altre mod: combattono, tagliano alberi, ti seguono. */
 public class AiHelper implements ClientModInitializer {
-	private enum Job { COMBATTI, ALBERI, SEGUIMI, FERMO }
+	private enum Job { COMBATTI, ALBERI, MINA, SEGUIMI, FERMO }
 
 	private static final class Bot {
 		final java.util.UUID owner;
@@ -40,6 +42,8 @@ public class AiHelper implements ClientModInitializer {
 		BlockPos log;
 		int chop;
 		int cooldown;
+		int tries;
+		final Set<BlockPos> skip = new java.util.HashSet<>(); // blocchi irraggiungibili
 
 		Bot(java.util.UUID owner, Job job) {
 			this.owner = owner;
@@ -143,12 +147,15 @@ public class AiHelper implements ClientModInitializer {
 			} else if (text.matches(".*(alber|legn|tagli|tronc).*")) {
 				job = Job.ALBERI;
 				answer = "Vado a tagliare gli alberi.";
+			} else if (text.matches(".*(\\bmina|minare|scava|pietra|mineral|diamant|ferro|carbone).*")) {
+				job = Job.MINA;
+				answer = "Vado a minare.";
 			} else if (text.matches(".*(segui|vieni|qui).*")) {
 				job = Job.SEGUIMI;
 				answer = "Ti seguo!";
 			} else {
 				client.player.sendSystemMessage(Component.literal("<" + name
-						+ "> Non ho capito. So combattere, tagliare alberi, seguirti e fermarmi."));
+						+ "> Non ho capito. So combattere, tagliare alberi, minare, seguirti e fermarmi."));
 				return true;
 			}
 
@@ -241,10 +248,10 @@ public class AiHelper implements ClientModInitializer {
 							+ " 6 minecraft:mob_attack by " + body.getStringUUID());
 					bot.cooldown = 6;
 				}
-			} else if (bot.job == Job.ALBERI) {
-				if (bot.log == null || !level.getBlockState(bot.log).is(BlockTags.LOGS)) {
+			} else if (bot.job == Job.ALBERI || bot.job == Job.MINA) {
+				if (bot.log == null || !wanted(level, bot.log, bot.job)) {
 					bot.chop = 0;
-					bot.log = bot.cooldown == 0 ? nearestLog(level, body) : null;
+					bot.log = bot.cooldown == 0 ? nearest(level, body, bot.job, Set.of()) : null;
 					if (bot.cooldown == 0 && bot.log == null) bot.cooldown = 10;
 				}
 
@@ -363,10 +370,11 @@ public class AiHelper implements ClientModInitializer {
 					bot.cooldown = 12;
 				}
 			}
-		} else if (bot.job == Job.ALBERI) {
-			if (bot.log == null || !level.getBlockState(bot.log).is(BlockTags.LOGS)) {
+		} else if (bot.job == Job.ALBERI || bot.job == Job.MINA) {
+			if (bot.log == null || !wanted(level, bot.log, bot.job)) {
 				bot.chop = 0;
-				bot.log = bot.cooldown == 0 ? nearestLog(level, body) : null;
+				bot.tries = 0;
+				bot.log = bot.cooldown == 0 ? nearest(level, body, bot.job, bot.skip) : null;
 				if (bot.cooldown == 0 && bot.log == null) bot.cooldown = 20;
 			}
 
@@ -380,11 +388,19 @@ public class AiHelper implements ClientModInitializer {
 
 			if (Math.hypot(x - body.getX(), z - body.getZ()) > 2.5) {
 				walk(level, body, x, z);
+				if (++bot.tries > 200) { // non ci arriva: prova un altro
+					bot.skip.add(bot.log);
+					bot.log = null;
+				}
 			} else {
 				face(body, x, z);
 				if (bot.chop % 5 == 0) body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
 				if (++bot.chop >= 30) {
 					level.destroyBlock(bot.log, true);
+					// ti porta quello che ha raccolto
+					for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, new AABB(bot.log).inflate(1.5))) {
+						item.teleportTo(me.getX(), me.getY(), me.getZ());
+					}
 					bot.log = null;
 				}
 			}
@@ -393,14 +409,33 @@ public class AiHelper implements ClientModInitializer {
 		}
 	}
 
-	private static BlockPos nearestLog(Level level, LivingEntity body) {
+	/** e' un blocco che interessa a questo lavoro? */
+	private static boolean wanted(Level level, BlockPos pos, Job job) {
+		if (job == Job.ALBERI) return level.getBlockState(pos).is(BlockTags.LOGS);
+
+		String block = level.getBlockState(pos).getBlock().getDescriptionId();
+		return block.endsWith("_ore") || block.endsWith(".stone") || block.endsWith(".deepslate");
+	}
+
+	private static BlockPos nearest(Level level, LivingEntity body, Job job, Set<BlockPos> skip) {
 		BlockPos feet = body.blockPosition();
 		BlockPos found = null;
 		double best = Double.MAX_VALUE;
 
 		for (BlockPos pos : BlockPos.betweenClosed(feet.offset(-16, -1, -16), feet.offset(16, 5, 16))) {
+			if (skip.contains(pos) || !wanted(level, pos, job)) continue;
 			double d = pos.distSqr(feet);
-			if (d < best && level.getBlockState(pos).is(BlockTags.LOGS)) {
+
+			if (job == Job.MINA) {
+				boolean ore = level.getBlockState(pos).getBlock().getDescriptionId().endsWith("_ore");
+				if (!ore && pos.getY() < feet.getY()) continue; // non scava il pavimento
+				// solo blocchi scoperti, che si vedono
+				if (solid(level, pos.above()) && solid(level, pos.north()) && solid(level, pos.south())
+						&& solid(level, pos.east()) && solid(level, pos.west())) continue;
+				if (ore) d -= 10000; // prima i minerali
+			}
+
+			if (d < best) {
 				best = d;
 				found = pos.immutable();
 			}
