@@ -13,7 +13,7 @@ import net.minecraft.world.entity.player.PlayerModelType;
 import net.minecraft.world.entity.player.PlayerSkin;
 
 public class AiPlayer extends RemotePlayer {
-	private static final Set<String> WITH_SKIN = Set.of("claude", "chatgpt", "gemini", "copilot", "deepseek", "grok");
+	private static final Set<String> WITH_SKIN = Set.of("claude", "chatgpt", "gemini", "copilot", "deepseek", "grok", "perplexity");
 	private static final Set<String> SLIM = Set.of("gemini", "copilot", "deepseek");
 
 	private final PlayerSkin skin;
