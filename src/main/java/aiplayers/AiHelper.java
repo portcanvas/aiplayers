@@ -23,6 +23,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
@@ -87,6 +88,9 @@ public class AiHelper implements ClientModInitializer {
 						return 1;
 					}));
 				}
+
+				ai.then(ClientCommands.literal("give").executes(context -> items(name, true)));
+				ai.then(ClientCommands.literal("take").executes(context -> items(name, false)));
 
 				root.then(ai);
 			}
@@ -178,6 +182,115 @@ public class AiHelper implements ClientModInitializer {
 				"tellraw @a {text:\"<" + name + "> " + text + "\"}"));
 	}
 
+	/** give: gli passa l'oggetto che hai in mano; take: te lo ridà */
+	private int items(String name, boolean give) {
+		Minecraft client = Minecraft.getInstance();
+		if (client.player == null || client.level == null) return 0;
+		if (client.getSingleplayerServer() == null && !isOp(client)) return tell(client, NO_OP);
+
+		LivingEntity body = findClient(client, name);
+		if (body == null) return tell(client, "Call " + name + " first: /helper " + name.toLowerCase(Locale.ROOT) + " follow");
+
+		String me = client.player.getStringUUID();
+		String him = body.getStringUUID();
+		var held = client.player.getMainHandItem();
+
+		if (give) {
+			if (held.isEmpty()) return tell(client, "Hold the item you want to give.");
+
+			String item = held.getItem().getDescriptionId();
+			EquipmentSlot slot = item.endsWith("_helmet") ? EquipmentSlot.HEAD
+					: item.endsWith("_chestplate") ? EquipmentSlot.CHEST
+					: item.endsWith("_leggings") ? EquipmentSlot.LEGS
+					: item.endsWith("_boots") ? EquipmentSlot.FEET : EquipmentSlot.MAINHAND;
+
+			// non sovrascrive: l'oggetto che ha gia' andrebbe perso
+			if (!body.getItemBySlot(slot).isEmpty()) return tell(client, name + " already has one: use take first.");
+
+			send(client, "item replace entity " + him + " " + slotName(slot) + " from entity " + me + " weapon.mainhand");
+			send(client, "item replace entity " + me + " weapon.mainhand with minecraft:air");
+			return tell(client, "<" + name + "> Thanks!");
+		}
+
+		if (!held.isEmpty()) return tell(client, "Empty your hand first.");
+
+		for (EquipmentSlot slot : new EquipmentSlot[] { EquipmentSlot.MAINHAND, EquipmentSlot.HEAD, EquipmentSlot.CHEST,
+				EquipmentSlot.LEGS, EquipmentSlot.FEET }) {
+			if (body.getItemBySlot(slot).isEmpty()) continue;
+
+			send(client, "item replace entity " + me + " weapon.mainhand from entity " + him + " " + slotName(slot));
+			send(client, "item replace entity " + him + " " + slotName(slot) + " with minecraft:air");
+			return tell(client, "<" + name + "> Here you go.");
+		}
+		return tell(client, name + " has nothing.");
+	}
+
+	private static int tell(Minecraft client, String text) {
+		client.player.sendSystemMessage(Component.literal(text));
+		return 1;
+	}
+
+	private static String slotName(EquipmentSlot slot) {
+		return switch (slot) {
+			case HEAD -> "armor.head";
+			case CHEST -> "armor.chest";
+			case LEGS -> "armor.legs";
+			case FEET -> "armor.feet";
+			default -> "weapon.mainhand";
+		};
+	}
+
+	private static void send(Minecraft client, String command) {
+		MinecraftServer server = client.getSingleplayerServer();
+		if (server == null) {
+			client.player.connection.sendCommand(command);
+		} else {
+			server.execute(() -> server.getCommands().performPrefixedCommand(
+					server.createCommandSourceStack().withSuppressedOutput(), command));
+		}
+	}
+
+	/** dove si mette un'arma, un attrezzo o un'armatura; null per tutto il resto */
+	private static EquipmentSlot gearSlot(String item) {
+		if (item.endsWith("_helmet")) return EquipmentSlot.HEAD;
+		if (item.endsWith("_chestplate")) return EquipmentSlot.CHEST;
+		if (item.endsWith("_leggings")) return EquipmentSlot.LEGS;
+		if (item.endsWith("_boots")) return EquipmentSlot.FEET;
+		if (item.endsWith("_sword") || item.endsWith("_axe") || item.endsWith("_pickaxe")) return EquipmentSlot.MAINHAND;
+		return null;
+	}
+
+	private static void pickUp(ServerLevel level, LivingEntity body) {
+		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, new AABB(body.blockPosition()).inflate(3))) {
+			var stack = item.getItem();
+			EquipmentSlot slot = gearSlot(stack.getItem().getDescriptionId());
+			if (slot == null || !body.getItemBySlot(slot).isEmpty()) continue;
+
+			body.setItemSlot(slot, stack.copyWithCount(1));
+			stack.shrink(1);
+			if (stack.isEmpty()) item.discard();
+		}
+	}
+
+	private static String holding(LivingEntity body) {
+		return body.getMainHandItem().getItem().getDescriptionId();
+	}
+
+	/** quanto fa male: dipende dalla spada o dall'ascia che ha in mano */
+	private static int damage(LivingEntity body) {
+		String item = holding(body);
+		boolean sword = item.endsWith("_sword");
+		if (!sword && !item.endsWith("_axe")) return 3; // a mani nude
+		int base = item.contains("netherite") ? 8 : item.contains("diamond") ? 7 : item.contains("iron") ? 6
+				: item.contains("stone") || item.contains("copper") ? 5 : 4;
+		return sword ? base + 1 : base;
+	}
+
+	/** con l'ascia taglia prima, col piccone mina prima */
+	private static int breakTime(LivingEntity body, Job job) {
+		return holding(body).endsWith(job == Job.CHOP ? "_axe" : "_pickaxe") ? 10 : 30;
+	}
+
 	/** nel tuo mondo usa il server interno; online manda comandi, se sei operatore */
 	private boolean run(String name, Job job) {
 		Minecraft client = Minecraft.getInstance();
@@ -210,7 +323,7 @@ public class AiHelper implements ClientModInitializer {
 
 	private static String summon(String name, double x, double y, double z) {
 		String id = name.toLowerCase(Locale.ROOT);
-		String skin = id.equals("perplexity") ? "" : ",profile:{texture:\"aiplayers:skin/" + id + "\",model:\""
+		String skin = ",profile:{texture:\"aiplayers:skin/" + id + "\",model:\""
 				+ (SLIM.contains(id) ? "slim" : "wide") + "\"}";
 		return String.format(Locale.ROOT,
 				"summon minecraft:mannequin %.2f %.2f %.2f {CustomName:\"%s\",CustomNameVisible:1b,hide_description:1b%s}",
@@ -237,7 +350,19 @@ public class AiHelper implements ClientModInitializer {
 
 		online.forEach((name, bot) -> {
 			LivingEntity body = findClient(client, name);
-			if (body == null || bot.job == Job.IDLE) return;
+			if (body == null) return;
+
+			for (Entity e : client.level.entitiesForRendering()) {
+				if (!(e instanceof ItemEntity item) || body.distanceTo(e) > 3) continue;
+				EquipmentSlot slot = gearSlot(item.getItem().getItem().getDescriptionId());
+				if (slot == null || !body.getItemBySlot(slot).isEmpty()) continue;
+
+				send(client, "item replace entity " + body.getStringUUID() + " " + slotName(slot)
+						+ " from entity " + item.getStringUUID() + " contents");
+				send(client, "kill " + item.getStringUUID());
+				return;
+			}
+			if (bot.job == Job.IDLE) return;
 			if (bot.cooldown > 0) bot.cooldown--;
 
 			Level level = client.level;
@@ -257,7 +382,7 @@ public class AiHelper implements ClientModInitializer {
 					walkOnline(client, body, target.getX(), target.getZ());
 				} else if (bot.cooldown == 0) {
 					client.player.connection.sendCommand("damage " + target.getStringUUID()
-							+ " 6 minecraft:mob_attack by " + body.getStringUUID());
+							+ " " + damage(body) + " minecraft:mob_attack by " + body.getStringUUID());
 					bot.cooldown = 6;
 				}
 			} else if (bot.job == Job.CHOP || bot.job == Job.MINE) {
@@ -277,7 +402,7 @@ public class AiHelper implements ClientModInitializer {
 
 				if (Math.hypot(x - body.getX(), z - body.getZ()) > 2.5) {
 					walkOnline(client, body, x, z);
-				} else if (++bot.chop >= 15) {
+				} else if (++bot.chop >= breakTime(body, bot.job) / 2) {
 					client.player.connection.sendCommand("setblock " + bot.log.getX() + " " + bot.log.getY() + " "
 							+ bot.log.getZ() + " minecraft:air destroy");
 					bot.log = null;
@@ -354,7 +479,9 @@ public class AiHelper implements ClientModInitializer {
 	private void think(MinecraftServer server, String name, Bot bot) {
 		ServerPlayer me = server.getPlayerList().getPlayer(bot.owner);
 		LivingEntity body = bot.body;
-		if (me == null || body == null || !body.isAlive() || bot.job == Job.IDLE) return;
+		if (me == null || body == null || !body.isAlive()) return;
+		pickUp((ServerLevel) body.level(), body); // raccoglie quello che gli butti
+		if (bot.job == Job.IDLE) return;
 
 		ServerLevel level = me.level();
 		if (body.level() != level) return;
@@ -378,7 +505,7 @@ public class AiHelper implements ClientModInitializer {
 				face(body, target.getX(), target.getZ());
 				if (bot.cooldown == 0) {
 					body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
-					target.hurtServer(level, level.damageSources().mobAttack(body), 6.0F);
+					target.hurtServer(level, level.damageSources().mobAttack(body), damage(body));
 					bot.cooldown = 12;
 				}
 			}
@@ -407,7 +534,7 @@ public class AiHelper implements ClientModInitializer {
 			} else {
 				face(body, x, z);
 				if (bot.chop % 5 == 0) body.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
-				if (++bot.chop >= 30) {
+				if (++bot.chop >= breakTime(body, bot.job)) {
 					level.destroyBlock(bot.log, true);
 					// ti porta quello che ha raccolto
 					for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class, new AABB(bot.log).inflate(1.5))) {
